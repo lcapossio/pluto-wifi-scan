@@ -1,0 +1,273 @@
+<!DOCTYPE html>
+<!-- Wi-Fi spectrum scanner for PlutoSDR - dashboard
+     Author: Leonardo Capossio - bard0 design - hello@bard0.com
+     Copyright (c) 2026 Leonardo Capossio
+     SPDX-License-Identifier: MIT -->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Wi-Fi spectrum</title>
+<link rel="icon" href="data:,">
+<style>
+:root{color-scheme:light;--page:#f9f9f9;--surface:#ffffff;--ink:#191919;--ink2:#666;--grid:#e7e7e7;--axis:#c2c2c2;
+--border:rgba(11,11,11,.1);--avg:#257de0;--hold:#f47230;--recent:#9dc8f7;--good:#0aac23;--warn:#fbb315;--crit:#dc3c3d}
+@media (prefers-color-scheme:dark){:root{color-scheme:dark;--page:#0b0b0b;--surface:#191919;--ink:#efefef;--ink2:#9c9c9c;
+--grid:#303030;--axis:#474747;--border:rgba(255,255,255,.1);--avg:#338ced;--hold:#e76624;--recent:#2c5c94}}
+*{box-sizing:border-box}
+body{margin:0;padding:16px 20px;background:var(--page);color:var(--ink);font:14px/1.4 system-ui,-apple-system,"Segoe UI",sans-serif}
+header{display:flex;flex-wrap:wrap;gap:6px 16px;align-items:baseline;margin-bottom:12px}
+h1{font-size:20px;margin:0;font-weight:600}
+h2{font-size:16px;margin:0;font-weight:600}
+.sub{color:var(--ink2);font-size:13px}
+#state::before{content:"";display:inline-block;width:8px;height:8px;border-radius:50%;margin-right:6px;background:var(--warn)}
+#state.scanning::before{background:var(--good)}#state.error::before{background:var(--crit)}
+.controls{display:flex;flex-wrap:wrap;gap:8px 20px;align-items:center;margin-bottom:12px}
+.seg{display:inline-flex;border:1px solid var(--axis);border-radius:6px;overflow:hidden}
+button{font:inherit;color:var(--ink);background:var(--surface);border:1px solid var(--axis);border-radius:6px;padding:5px 12px;cursor:pointer}
+.seg button{border:0;border-radius:0}.seg button+button{border-left:1px solid var(--axis)}
+button[aria-pressed=true]{background:var(--ink);color:var(--surface)}
+button:disabled{color:var(--ink2);cursor:not-allowed;opacity:.6}
+button:focus-visible,input:focus-visible,summary:focus-visible,canvas:focus-visible{outline:2px solid var(--avg);outline-offset:2px}
+label{display:inline-flex;gap:8px;align-items:center;color:var(--ink2);font-size:13px}
+label output{color:var(--ink);font-variant-numeric:tabular-nums;min-width:40px}
+.tiles{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:12px;margin-bottom:12px}
+.tile,.card{background:var(--surface);border:1px solid var(--border);border-radius:8px;padding:12px 16px;min-width:0}
+.tile b{display:block;font-size:24px;font-weight:600;line-height:1.25}
+.cards{display:grid;grid-template-columns:minmax(0,5fr) minmax(0,7fr);gap:12px;align-items:start}
+.cards.one{grid-template-columns:minmax(0,1fr)}
+.card[hidden],.cards[hidden]{display:none}
+#ident{margin-top:12px;grid-template-columns:minmax(0,7fr) minmax(0,5fr)}.scroll{overflow-x:auto}
+.list th,.list td{text-align:left;white-space:nowrap}.list .n{text-align:right}.list tr.old td{color:var(--ink2)}.list td:first-child{max-width:260px;overflow:hidden;text-overflow:ellipsis}
+.head{display:flex;flex-wrap:wrap;gap:4px 16px;align-items:baseline;margin-bottom:6px}
+.legend{display:flex;gap:14px;margin-left:auto;font-size:13px;color:var(--ink2)}
+.legend i{display:inline-block;width:14px;height:2px;vertical-align:middle;margin-right:6px}.legend i.fill{height:10px;border-radius:2px;background:var(--recent)}.legend [hidden]{display:none}
+.zoom{display:flex;flex-wrap:wrap;gap:6px 8px;align-items:center;margin-bottom:6px}.zoom button{padding:2px 10px;font-size:13px}
+.plot{position:relative}
+canvas{display:block;width:100%;height:560px;border-radius:2px;cursor:crosshair;touch-action:pan-y}
+.tip{position:absolute;pointer-events:none;background:var(--surface);border:1px solid var(--axis);border-radius:6px;padding:8px 10px;font-size:13px;white-space:nowrap;box-shadow:0 2px 8px rgba(0,0,0,.15)}
+.tip[hidden]{display:none}.tip b{font-variant-numeric:tabular-nums}.tip i{display:inline-block;width:12px;height:2px;margin-right:6px;vertical-align:middle}
+.tip span{color:var(--ink2)}
+details{margin-top:8px;font-size:13px}summary{cursor:pointer;color:var(--ink2)}
+table{border-collapse:collapse;margin-top:6px;width:100%;font-variant-numeric:tabular-nums}
+th,td{text-align:right;padding:3px 8px;border-bottom:1px solid var(--grid)}th{color:var(--ink2);font-weight:500}
+footer{color:var(--ink2);font-size:13px;margin-top:12px;max-width:100ch}
+@media (max-width:1100px){.cards,#ident{grid-template-columns:minmax(0,1fr)}.tiles{grid-template-columns:repeat(2,minmax(0,1fr))}}
+</style>
+</head>
+<body>
+<header><h1>Wi-Fi spectrum</h1><span id="state" class="sub">Connecting</span><span id="dev" class="sub"></span></header>
+<div class="controls">
+  <div class="seg" id="focus" role="group" aria-label="Band">
+    <button data-v="both">Both bands</button><button data-v="2g">2.4 GHz</button><button data-v="5g">5 GHz</button>
+  </div>
+  <button id="pause" aria-pressed="false">Pause</button>
+  <button id="reset">Reset max hold</button>
+  <label>2.4 GHz gain <input type="range" min="0" max="62" id="g2g"><output></output></label>
+  <label>5 GHz gain <input type="range" min="0" max="62" id="g5g"><output></output></label>
+</div>
+<div class="tiles">
+  <div class="tile"><span class="sub">Busiest 2.4 GHz channel</span><b id="t0">–</b><span class="sub" id="s0"></span></div>
+  <div class="tile"><span class="sub">Quietest of 1, 6, 11</span><b id="t1">–</b><span class="sub" id="s1"></span></div>
+  <div class="tile"><span class="sub" id="l2">Busiest 5 GHz channel</span><b id="t2">–</b><span class="sub" id="s2"></span></div>
+  <div class="tile"><span class="sub">Time per full sweep</span><b id="t3">–</b><span class="sub" id="s3"></span></div>
+</div>
+<div class="cards" id="cards"></div>
+<div class="cards" id="ident">
+  <section class="card"><div class="head"><h2>Wi-Fi networks heard on 2.4 GHz</h2><span class="sub" id="wn"></span></div>
+    <div class="scroll"><table class="list"><thead><tr><th>Name</th><th class="n">Channel</th><th class="n">Level, dBFS</th><th>Security</th><th>Standard</th><th>Address (BSSID)</th><th class="n">Last heard</th></tr></thead><tbody id="wt"></tbody></table></div></section>
+  <section class="card"><div class="head"><h2>Bluetooth LE devices heard</h2><span class="sub" id="bn"></span></div>
+    <div class="scroll"><table class="list"><thead><tr><th>Name or maker</th><th class="n">Level, dBFS</th><th>Address</th><th>Address type</th><th class="n">Last heard</th></tr></thead><tbody id="bt"></tbody></table></div></section>
+</div>
+<footer>Levels are dBFS at the gain shown, not calibrated dBm. Airtime is the share of sampled moments when energy in the
+20 MHz channel was at least 4 dB above that channel's quietest level; it counts any signal, not only Wi-Fi, and overlapping
+2.4 GHz channels share energy. Steady narrow lines, usually clock interference, are left out of airtime and channel level. The radio listens to one 40 MHz slice at a time, so short bursts elsewhere are missed. When a very strong burst clips the receiver, its energy smears
+across that whole slice, which can leave a block with sharp edges in max hold and the waterfall.
+Networks are listed
+from beacons sent at 1 or 2 Mbit/s, so one that beacons only at faster rates will not appear. Classic Bluetooth and proprietary
+wireless mice or keyboards show in the spectrum but cannot be named. The 6 GHz band (Wi-Fi 6E/7) is above this radio's 6 GHz limit.</footer>
+<script>
+const $=s=>document.querySelector(s), css=n=>getComputedStyle(document.documentElement).getPropertyValue(n).trim();
+const RAMP=['#cce3fd','#9dc8f7','#6aabf1','#338ced','#2370cd','#1757ac','#0e3d7e'];
+const ROWS=150, L=44, R=10, WF_SPAN=35;
+const H={spec:[24,230],wf:[262,410],bar:[440,520]};
+const bands={}; let ws, dark=matchMedia('(prefers-color-scheme:dark)');
+const hex=h=>[1,3,5].map(i=>parseInt(h.slice(i,i+2),16));
+let LUT;
+function buildLUT(){const s=[css('--surface'),...(dark.matches?[...RAMP].reverse():RAMP)].map(hex);
+  LUT=new Uint32Array(256);
+  for(let i=0;i<256;i++){const x=i/255*(s.length-1),k=Math.min(s.length-2,x|0),f=x-k,c=s[k].map((a,j)=>a+(s[k+1][j]-a)*f);
+    LUT[i]=(255<<24)|(c[2]<<16)|(c[1]<<8)|c[0];}}
+buildLUT(); dark.addEventListener('change',()=>{buildLUT();Object.values(bands).forEach(b=>{repaint(b);draw(b)})});
+
+function addBand(m){
+  const el=document.createElement('section'); el.className='card';
+  el.innerHTML=`<div class="head"><h2></h2><span class="sub info"></span><div class="legend">
+    <span class="recent" hidden><i class="fill"></i>Last 2 s, fading</span><span><i style="background:var(--avg)"></i>Average</span><span><i style="background:var(--hold)"></i>Max hold</span></div></div>
+    <div class="zoom"><button class="zi">Zoom in</button><button class="zo">Zoom out</button><button class="zr">Full band</button><span class="sub range"></span></div>
+    <div class="plot"><canvas tabindex="0" role="img"></canvas><div class="tip" hidden></div></div>
+    <details><summary>Channel table</summary><table><thead><tr><th>Channel</th><th>Centre, MHz</th><th>Airtime, %</th><th>Average level, dBFS</th></tr></thead><tbody></tbody></table></details>`;
+  el.querySelector('h2').textContent=m.label;
+  const cv=el.querySelector('canvas'); cv.setAttribute('aria-label',m.label+' spectrum, waterfall and channel airtime. Use the arrow keys to inspect, plus and minus to zoom, Escape for the full band.');
+  $('#cards').append(el);
+  const n=m.freq.length, wf=document.createElement('canvas'); wf.width=n; wf.height=ROWS;
+  const b=bands[m.key]={...m,el,cv,n,wf,rows:[],hold:new Array(n).fill(null),avg:null,chans:m.channels,hover:null,lastRow:0,period:0,
+    f0:m.freq[0]-(m.freq[1]-m.freq[0])/2,f1:m.freq[n-1]+(m.freq[1]-m.freq[0])/2,lo:-80,hi:-30,floor:-65,drag:null};
+  b.df=m.freq[1]-m.freq[0];b.v0=b.f0;b.v1=b.f1;
+  const at=e=>{const r=cv.getBoundingClientRect();return (e.clientX-r.left-L)/(r.width-L-R)}, freqAt=u=>b.v0+Math.max(0,Math.min(1,u))*(b.v1-b.v0);
+  cv.addEventListener('pointerdown',e=>{if(e.button)return;const u=at(e);if(u<0||u>1)return;cv.setPointerCapture(e.pointerId);b.drag={x:e.clientX,a:freqAt(u),z:null}});
+  cv.addEventListener('pointermove',e=>{if(b.drag&&(b.drag.z!=null||Math.abs(e.clientX-b.drag.x)>5)){b.drag.z=freqAt(at(e));b.hover=null;draw(b)}else setHover(b,at(e))});
+  cv.addEventListener('pointerup',()=>{const d=b.drag;b.drag=null;if(d?.z!=null)setView(b,Math.min(d.a,d.z),Math.max(d.a,d.z))});
+  cv.addEventListener('pointercancel',()=>{b.drag=null;draw(b)});
+  cv.addEventListener('dblclick',()=>setView(b,b.f0,b.f1));
+  cv.addEventListener('pointerleave',()=>{b.hover=null;draw(b)});
+  el.querySelector('.zi').onclick=()=>zoomBy(b,.5); el.querySelector('.zo').onclick=()=>zoomBy(b,2); el.querySelector('.zr').onclick=()=>setView(b,b.f0,b.f1);
+  cv.addEventListener('blur',()=>{b.hover=null;draw(b)});
+  cv.addEventListener('keydown',e=>{if(e.ctrlKey||e.altKey||e.metaKey)return;
+    if(e.key==='+'||e.key==='=')zoomBy(b,.5);else if(e.key==='-')zoomBy(b,2);else if(e.key==='Escape')setView(b,b.f0,b.f1);
+    else{const d={ArrowLeft:-1,ArrowRight:1}[e.key];if(!d)return;
+      const span=b.v1-b.v0,i=Math.max(0,Math.min(n-1,(b.hover??Math.floor(((b.v0+b.v1)/2-b.f0)/b.df))+d*Math.ceil(span/b.df/200))),f=b.freq[i];
+      if(f<b.v0||f>b.v1)setView(b,f-span/2,f+span/2); b.hover=i;draw(b)}
+    e.preventDefault()});
+  new ResizeObserver(()=>draw(b)).observe(cv); setView(b,b.f0,b.f1);
+}
+// show [a,z] MHz, moved or widened as needed to stay inside the band and above the smallest useful span
+function setView(b,a,z){const full=b.f1-b.f0,span=Math.min(full,Math.max(z-a,2,b.df*16)),c=(a+z)/2;
+  b.v0=Math.max(b.f0,Math.min(b.f1-span,c-span/2)); b.v1=span===full?b.f1:b.v0+span; b.hover=null;
+  b.zoomed=span<full; b.el.querySelector('.zo').disabled=b.el.querySelector('.zr').disabled=!b.zoomed; b.el.querySelector('.zi').disabled=span<=Math.max(2,b.df*16);
+  b.el.querySelector('.recent').hidden=!b.zoomed;
+  b.el.querySelector('.range').textContent=b.zoomed?`Showing ${b.v0.toFixed(1)} to ${b.v1.toFixed(1)} MHz. Double-click for the full band.`:'Drag across the chart to zoom in';
+  draw(b)}
+function zoomBy(b,k){const c=b.hover!=null?b.freq[b.hover]:(b.v0+b.v1)/2,h=(b.v1-b.v0)*k/2;setView(b,c-h,c+h)}
+function setHover(b,u){b.hover=u<0||u>1?null:Math.max(0,Math.min(b.n-1,Math.floor((b.v0+u*(b.v1-b.v0)-b.f0)/b.df)));draw(b)}
+function wfColor(b,v){return v==null?LUT[0]:LUT[Math.max(0,Math.min(255,(v-b.floor)/WF_SPAN*255|0))]}
+function repaint(b){const g=b.wf.getContext('2d'),im=g.createImageData(b.n,ROWS),px=new Uint32Array(im.data.buffer);px.fill(LUT[0]);
+  b.rows.forEach((r,y)=>{for(let i=0;i<b.n;i++)px[y*b.n+i]=wfColor(b,r.v[i])});g.putImageData(im,0,0)}
+function sweep(m){
+  const b=bands[m.band]; if(!b)return;
+  if(b.gain!==undefined&&b.gain!==m.gain){b.hold.fill(null);b.rows=[];b.scaled=false}
+  b.gain=m.gain;b.avg=m.avg;b.chans=m.channels;b.adc=m.adc;
+  m.peak.forEach((v,i)=>{if(v!=null&&(b.hold[i]==null||v>b.hold[i]))b.hold[i]=v});
+  if(m.row){
+    if(b.lastRow){const p=m.t-b.lastRow;b.period=b.period?b.period*.8+p*.2:p} b.lastRow=m.t;
+    const s=m.peak.filter(v=>v!=null).sort((x,y)=>x-y), fl=s[s.length*.1|0];
+    b.rows.unshift({t:m.t,v:m.peak}); if(b.rows.length>ROWS)b.rows.pop();
+    if(!b.scaled||Math.abs(fl-b.floor)>3){b.floor=Math.round(fl);b.scaled=true}
+    repaint(b);
+  }
+  const a=m.avg.filter(v=>v!=null), h=b.hold.filter(v=>v!=null);
+  if(a.length){b.lo=Math.floor((Math.min(...a)-3)/10)*10;b.hi=Math.max(b.lo+40,Math.ceil((Math.max(...h)+3)/10)*10)}
+  const info=b.el.querySelector('.info'); info.textContent=`Gain ${m.gain} dB, ADC peak ${m.adc}%`+(m.clip>=.1?`, clipping in ${m.clip.toFixed(1)}% of captures`:'');
+  const tb=b.el.querySelector('tbody'); tb.replaceChildren(...m.channels.map(c=>{const tr=document.createElement('tr');
+    [c.ch,c.fc,c.busy?.toFixed(1)??'–',c.level?.toFixed(1)??'–'].forEach(v=>{const td=document.createElement('td');td.textContent=v;tr.append(td)});return tr}));
+  draw(b); tiles();
+}
+function draw(b){
+  const cv=b.cv,w=cv.clientWidth,h=cv.clientHeight,dpr=devicePixelRatio||1; if(!w)return;
+  if(cv.width!==Math.round(w*dpr)||cv.height!==Math.round(h*dpr)){cv.width=Math.round(w*dpr);cv.height=Math.round(h*dpr)}
+  const g=cv.getContext('2d'); g.setTransform(dpr,0,0,dpr,0,0); g.clearRect(0,0,w,h);
+  const ink=css('--ink'),ink2=css('--ink2'),grid=css('--grid'),axis=css('--axis'),cA=css('--avg'),cH=css('--hold');
+  const X=f=>L+(f-b.v0)/(b.v1-b.v0)*(w-L-R), xi=i=>X(b.f0+(i+.5)*b.df), clip=(y0,y1)=>{g.save();g.beginPath();g.rect(L,y0,w-L-R,y1-y0);g.clip()};
+  const [s0,s1]=H.spec,[w0,w1]=H.wf,[b0,b1]=H.bar, Y=v=>s1-(v-b.lo)/(b.hi-b.lo)*(s1-s0);
+  g.font='12px system-ui,"Segoe UI",sans-serif'; g.lineWidth=1; g.textBaseline='middle';
+  const line=(x0,y0,x1,y1,c)=>{g.strokeStyle=c;g.beginPath();g.moveTo(x0,y0);g.lineTo(x1,y1);g.stroke()};
+  const text=(t,x,y,al='right',c=ink2)=>{g.fillStyle=c;g.textAlign=al;g.fillText(t,x,y)};
+  // spectrum
+  for(let v=b.lo;v<=b.hi;v+=10){const y=Math.round(Y(v))+.5;line(L,y,w-R,y,v===b.lo?axis:grid);text(v,L-6,y)}
+  text('dBFS',L-6,s0-17);
+  const span=b.v1-b.v0,step=b.zoomed?[.5,1,2,5,10,20,50,100,200].find(s=>s/span*(w-L-R)>=80)||200:span>200?((w<700)?200:100):20;
+  for(let f=Math.ceil(b.v0/step)*step;f<=b.v1;f+=step){const x=X(f);if(x<L+14||x>w-R-14)continue;line(x,s1,x,s1+4,axis);text(f+' MHz',x,s1+13,'center')}
+  const path=a=>{g.beginPath();let on=false;a.forEach((v,i)=>{if(v==null){on=false;return}const y=Y(Math.max(b.lo,v));on?g.lineTo(xi(i),y):g.moveTo(xi(i),y);on=true})};
+  g.lineJoin='round';
+  clip(s0-2,s1+1);
+  if(b.zoomed){const base=Math.max(b.lo,b.floor+4);g.fillStyle=css('--recent');  // shade only what rises above the noise
+    b.rows.filter(r=>b.lastRow-r.t<2).reverse().forEach(r=>{g.globalAlpha=Math.max(.1,.9-(b.lastRow-r.t)*.42);
+    path(r.v.map(v=>Math.max(v??base,base)));g.lineTo(xi(b.n-1),Y(base));g.lineTo(xi(0),Y(base));g.fill()});g.globalAlpha=1}
+  if(b.hold){path(b.hold);g.strokeStyle=cH;g.lineWidth=1.25;g.stroke()}
+  if(b.avg){path(b.avg);g.strokeStyle=cA;g.lineWidth=2;g.stroke()}
+  g.restore();g.lineWidth=1;
+  // name the strongest network on each channel, over the 20 MHz it occupies
+  if(b.key==='2g'&&seen){const best={},used=[];seen.wifi.forEach(d=>{(best[d.channel]??=[]).push(d)});
+    Object.values(best).forEach(l=>{const d=l.find(q=>q.ssid)||l[0],c=b.channels.find(c=>c.ch===d.channel);if(!c)return;
+      const x0=Math.max(L,X(c.fc-9)),x1=Math.min(w-R,X(c.fc+9));if(x1-x0<30||used.some(u=>x0<u[1]&&x1>u[0]))return;used.push([x0,x1]);
+      line(x0,s0+4.5,x1,s0+4.5,ink2);line(x0+.5,s0+4,x0+.5,s0+9,ink2);line(x1-.5,s0+4,x1-.5,s0+9,ink2);
+      let t=d.ssid||'Hidden network',more=l.length>1?' +'+(l.length-1):'';const full=t;let k=t.length;
+      while(k>1&&g.measureText(t+more).width>x1-x0-6)t=full.slice(0,--k)+'…';
+      const tw=g.measureText(t+more).width;g.fillStyle=css('--surface');g.fillRect((x0+x1-tw)/2-4,s0+8,tw+8,16);text(t+more,(x0+x1)/2,s0+16,'center',ink)});}
+  // waterfall, newest on top
+  g.imageSmoothingEnabled=false; g.drawImage(b.wf,(b.v0-b.f0)/b.df,0,span/b.df,ROWS,L,w0,w-L-R,w1-w0);
+  g.strokeStyle=grid; g.strokeRect(L+.5,w0+.5,w-L-R-1,w1-w0-1);
+  text('now',L-6,w0+6); if(b.period)text('-'+Math.round(b.period*ROWS)+' s',L-6,w1-6);
+  { const kw=90,kx=w-R-kw-44,ky=w1+10; for(let i=0;i<kw;i++){const c=LUT[i/kw*255|0];g.fillStyle=`rgb(${c&255},${c>>8&255},${c>>16&255})`;g.fillRect(kx+i,ky-4,1,8)}
+    text(b.floor,kx-5,ky); text((b.floor+WF_SPAN)+' dBFS',kx+kw+5,ky,'left'); text(w<520?'Peak per sweep':'Peak level per sweep, newest on top',L,ky,'left'); }
+  // airtime bars on the same frequency axis
+  const YB=v=>b1-v/100*(b1-b0);
+  for(const v of [0,50,100]){const y=Math.round(YB(v))+.5;line(L,y,w-R,y,v?grid:axis);text(v+'%',L-6,y)}
+  const gap=Math.min(...b.channels.slice(1).map((c,i)=>c.fc-b.channels[i].fc)), bw=Math.min(24,Math.max(3,X(b.v0+gap)-L-2));
+  const hc=b.hover==null?null:near(b,b.freq[b.hover]);
+  let lastX=-99;
+  b.chans.forEach(c=>{if(c.fc<b.v0||c.fc>b.v1)return;const x=X(c.fc);
+    if(c.busy!=null){const y=Math.min(YB(c.busy),b1-1);g.fillStyle=cA;g.globalAlpha=hc&&hc!==c?.45:1;g.beginPath();g.roundRect(x-bw/2,y,bw,b1-y,[Math.min(4,bw/2,b1-y),Math.min(4,bw/2,b1-y),0,0]);g.fill();g.globalAlpha=1}
+    if(x-lastX>=22){text(c.ch,x,b1+12,'center',hc===c?ink:ink2);lastX=x}});
+  text('Channel airtime in use, by channel number',L,b1+29,'left');
+  // hover
+  const tip=b.el.querySelector('.tip');
+  if(b.drag?.z!=null){const x0=X(Math.min(b.drag.a,b.drag.z)),x1=X(Math.max(b.drag.a,b.drag.z));g.fillStyle=ink;g.globalAlpha=.14;g.fillRect(x0,s0,x1-x0,b1-s0);g.globalAlpha=1;line(x0,s0,x0,b1,ink);line(x1,s0,x1,b1,ink)}
+  if(b.hover==null){tip.hidden=true;return}
+  const x=xi(b.hover); line(x,s0,x,b1,ink2);
+  tip.replaceChildren(); const row=(v,l,c)=>{const d=document.createElement('div');if(c){const k=document.createElement('i');k.style.background=c;d.append(k)}
+    const s=document.createElement('b'),t=document.createElement('span');s.textContent=v;t.textContent=' '+l;d.append(s,t);tip.append(d)};
+  row(b.freq[b.hover].toFixed(1)+' MHz','');
+  row((b.avg?.[b.hover]?.toFixed(1)??'–')+' dBFS','average',cA); row((b.hold[b.hover]?.toFixed(1)??'–')+' dBFS','max hold',cH);
+  if(hc)row((hc.busy?.toFixed(1)??'–')+'%','airtime, channel '+hc.ch);
+  tip.hidden=false; tip.style.top='24px'; const tw=tip.offsetWidth; tip.style.left=(x+12+tw>w?x-12-tw:x+12)+'px';
+}
+function near(b,f){let r=null;for(const c of b.chans)if(Math.abs(c.fc-f)<=10&&(!r||Math.abs(c.fc-f)<Math.abs(r.fc-f)))r=c;return r}
+function tiles(){
+  const set=(i,a,s)=>{$('#t'+i).textContent=a;$('#s'+i).textContent=s};
+  const pick=(k,flt,dir)=>{const c=(bands[k]?.chans||[]).filter(c=>c.busy!=null&&flt(c)).sort((x,y)=>dir*(x.busy-y.busy)||dir*(x.level-y.level));return c[0]};
+  const put=(i,c)=>c&&set(i,'Channel '+c.ch,c.busy.toFixed(1)+'% airtime in use');
+  put(0,pick('2g',()=>1,-1)); put(1,pick('2g',c=>[1,6,11].includes(c.ch),1));
+  $('#l2').textContent=status.focus==='2g'?'Heard on 2.4 GHz':'Busiest 5 GHz channel';
+  if(status.focus==='2g'){if(seen)set(2,seen.wifi.length+' Wi-Fi, '+seen.ble.length+' LE','Networks and Bluetooth LE devices')}
+  const c5=status.focus!=='2g'&&pick('5g',()=>1,-1); c5&&(c5.busy<1?set(2,'None active','No channel above 1% airtime'):put(2,c5));
+  const p2=bands['2g']?.period,p5=bands['5g']?.period; if(p2||p5)set(3,[p2&&p2.toFixed(1)+' s',p5&&p5.toFixed(1)+' s'].filter(Boolean).join(' / '),p2&&p5?'2.4 GHz / 5 GHz':p2?'2.4 GHz':'5 GHz');
+}
+function status(m){
+  const names={scanning:'Scanning',connecting:'Connecting',error:'Radio error: '},st=$('#state');
+  st.className='sub '+(m.paused?'':m.state); st.textContent=m.state==='error'?names.error+m.error+'. Retrying.':m.paused?'Paused':names[m.state];
+  if(m.model)$('#dev').textContent=m.demo?'Demo: simulated signals, not a real scan':`${m.model}, firmware ${m.fw}, ${m.uri}`;
+  if(m.bands)document.querySelectorAll('#focus button').forEach(x=>{x.disabled=x.dataset.v==='both'?m.bands.length<2:!m.bands.includes(x.dataset.v);x.title=x.disabled?'This radio cannot tune there':''});
+  if(m.focus){document.querySelectorAll('#focus button').forEach(x=>x.setAttribute('aria-pressed',x.dataset.v===m.focus));
+    Object.values(bands).forEach(b=>{b.el.hidden=m.focus!=='both'&&m.focus!==b.key;if(status.focus!==m.focus){b.lastRow=0;b.period=0}});
+    $('#ident').hidden=m.focus==='5g';
+    $('#cards').classList.toggle('one',m.focus!=='both');status.focus=m.focus}
+  $('#pause').setAttribute('aria-pressed',!!m.paused); $('#pause').textContent=m.paused?'Resume':'Pause'; status.paused=m.paused;
+  if(m.gains)for(const k in m.gains){const i=$('#g'+k);if(i!==document.activeElement){i.value=m.gains[k]}i.nextElementSibling.textContent=i.value+' dB'}
+}
+let seen=null;
+function ident(){
+  if(!seen)return; const now=Date.now()/1000, ago=t=>{const s=Math.max(0,now-t);return s<60?Math.round(s)+' s':Math.round(s/60)+' min'};
+  const fill=(id,list,cols,num,stale)=>$(id).replaceChildren(...list.map(d=>{const tr=document.createElement('tr');if(now-d.last>stale)tr.className='old';
+    cols(d).forEach((v,i)=>{const td=document.createElement('td');td.textContent=v;if(num.includes(i))td.className='n';if(!i)td.title=v;tr.append(td)});return tr}));
+  fill('#wt',seen.wifi,d=>[d.ssid||'Hidden network',d.channel,d.level.toFixed(0),d.security,d.gen,d.bssid,ago(d.last)],[1,2,6],120);
+  fill('#bt',seen.ble,d=>[d.name||[d.maker,...d.services].filter(Boolean).join(', ')||'Unnamed',d.level.toFixed(0),d.addr,d.kind,ago(d.last)],[1,4],60);
+  $('#wn').textContent=seen.wifi.length?seen.wifi.length+' found'+(seen.rounds<1?', still searching':''):'Listening for beacons';
+  $('#bn').textContent=seen.ble.length?seen.ble.length+' in the last 5 minutes':'Listening for adverts';
+}
+setInterval(ident,1000);
+const send=o=>ws?.readyState===1&&ws.send(JSON.stringify(o));
+$('#focus').onclick=e=>e.target.dataset.v&&send({focus:e.target.dataset.v});
+$('#pause').onclick=()=>send({paused:!status.paused});
+$('#reset').onclick=()=>Object.values(bands).forEach(b=>{b.hold.fill(null);draw(b)});
+for(const k of ['2g','5g']){const i=$('#g'+k);i.oninput=()=>i.nextElementSibling.textContent=i.value+' dB';i.onchange=()=>send({band:k,gain:+i.value})}
+function connect(){
+  ws=new WebSocket(`ws://${location.host}/ws`);
+  ws.onmessage=e=>{const m=JSON.parse(e.data);
+    if(m.type==='meta')m.bands.forEach(b=>bands[b.key]||addBand(b)); else if(m.type==='status')status(m); else if(m.type==='ident'){seen=m;ident();tiles()} else sweep(m)};
+  ws.onclose=()=>{$('#state').className='sub error';$('#state').textContent='Scanner stopped. Reconnecting.';setTimeout(connect,1500)};
+}
+connect();
+</script>
+</body>
+</html>

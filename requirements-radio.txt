@@ -1,0 +1,3 @@
+# Needs the libiio 0.x library. pylibiio 1.x is for the incompatible libiio 1.x.
+-r requirements.txt
+pylibiio>=0.25,<1
