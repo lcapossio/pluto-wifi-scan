@@ -59,6 +59,9 @@ one program can use the radio at a time. The server answers on this computer onl
   focused, plus and minus zoom, the arrow keys inspect and pan, and Escape returns to the full band.
 - **Last 2 s, fading** appears when zoomed in: the recent signals above the noise, so short bursts can be seen
   before only max hold remembers them.
+- **Identify** names Wi-Fi networks and Bluetooth LE devices on 2.4 GHz. The radio cannot sweep while it records a
+  channel, so the chart stops for about a second each time: every few seconds during the first round, about a
+  minute, then every 10 seconds. Switch it off for a chart without pauses; switching it on starts a new first round.
 - **Levels** are dBFS at the gain shown, not calibrated dBm.
 - **Airtime** is the share of sampled moments with energy at least 4 dB above the channel's quietest level. It
   counts any signal, not only Wi-Fi, and overlapping 2.4 GHz channels share energy.
@@ -99,8 +102,9 @@ firmware v0.39) on USB 2.0:
 | 2.4 GHz sweep | 0.10 s | 2.4 GHz only, median of 195 sweeps |
 | 2.4 GHz sweep | 0.35 s | both bands, median of 46 sweeps |
 | 5 GHz sweep | 2.7 s | both bands, median of 9 sweeps, including one identification recording |
-| Full identification round | 66-69 s | 25 recordings, one roughly every 2.7 s |
+| First identification round | 66-69 s | 25 recordings, one roughly every 2.7 s |
 | Pause in the sweep per recording | about 1.1 s | median, up to 1.75 s seen |
+| Share of time the sweep is stopped | 46%, 10%, 0% | first round, after it, Identify off; 2.4 GHz only |
 | Share of time actually sampled | 6% | sweeping, 32768-sample buffers, limited by USB |
 
 ## Limits

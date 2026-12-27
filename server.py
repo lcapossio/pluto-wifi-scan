@@ -36,7 +36,8 @@ PEAK_FRAMES = 4          # frames averaged before taking the peak (33 us)
 DC_HALF = 3              # bins either side of the LO that are interpolated over
 BUSY_DB = 4.0            # a frame is "busy" this far above the channel's own floor
 LINE_RATIO = 3.0         # bins this far above the channel median are steady lines, not traffic
-IDENT_EVERY = 1.5        # seconds of sweeping between identification captures
+IDENT_EVERY = 1.5        # seconds of sweeping between identification captures, during the first round
+IDENT_SLOW = 10.0        # and after it, because the sweep stops for about a second each time
 WIFI_SECS, BLE_SECS = 0.13, 0.35             # one capture spans a whole 102 ms beacon interval
 # Channels 1, 6, 11 carry most networks, so they come round more often.
 IDENT_PLAN = [("wifi", 1), ("wifi", 6), ("wifi", 11), ("ble", 37), ("wifi", 2), ("wifi", 3), ("wifi", 4), ("ble", 38),
@@ -156,7 +157,7 @@ class Scanner(threading.Thread):
         super().__init__(daemon=True)
         self.publish, self.open_radio = publish, open_radio
         self.usable = list(BANDS)
-        self.focus, self.paused = "2g", False
+        self.focus, self.paused, self.naming = "2g", False, True
         self.stop = threading.Event()
         self.status = dict(type="status", state="connecting")
         self.pending_gain = {}
@@ -167,14 +168,15 @@ class Scanner(threading.Thread):
         self.seen_msg = None
 
     def set_status(self, **kw):
-        self.status = dict(type="status", focus=self.focus, paused=self.paused,
+        self.status = dict(type="status", focus=self.focus, paused=self.paused, identify=self.naming,
                            bands=self.usable,
                            gains={k: self.pending_gain.get(k, b.gain) for k, b in BANDS.items()}, **kw)
         self.publish(self.status)
 
     def identify(self, radio):
         """Take the next identification capture and hand it to the decoder thread."""
-        if time.time() - self.ident_t < IDENT_EVERY or (self.job and not self.job.done()):
+        wait = IDENT_EVERY if self.ident_n < len(IDENT_PLAN) else IDENT_SLOW
+        if not self.naming or time.time() - self.ident_t < wait or (self.job and not self.job.done()):
             return
         kind, ch = IDENT_PLAN[self.ident_n % len(IDENT_PLAN)]
         self.ident_n += 1
@@ -277,9 +279,14 @@ class Scanner(threading.Thread):
             self.focus = focus
         if isinstance(m.get("paused"), bool):
             self.paused = m["paused"]
+        if isinstance(m.get("identify"), bool):
+            if m["identify"] and not self.naming:
+                self.ident_n = 0                      # the lists may be out of date, so do a quick round again
+            self.naming = m["identify"]
         if isinstance(band, str) and band in BANDS and isinstance(gain, (int, float)):
             self.pending_gain[band] = int(min(62, max(0, gain)))
-        self.set_status(**{k: v for k, v in self.status.items() if k not in ("type", "focus", "paused", "bands", "gains")})
+        own = ("type", "focus", "paused", "identify", "bands", "gains")
+        self.set_status(**{k: v for k, v in self.status.items() if k not in own})
 
 
 SCANNER = web.AppKey("scanner", Scanner)

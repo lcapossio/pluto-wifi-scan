@@ -64,6 +64,7 @@ footer{color:var(--ink2);font-size:13px;margin-top:12px;max-width:100ch}
     <button data-v="both">Both bands</button><button data-v="2g">2.4 GHz</button><button data-v="5g">5 GHz</button>
   </div>
   <button id="pause" aria-pressed="false">Pause</button>
+  <button id="naming" aria-pressed="true" title="Names Wi-Fi networks and Bluetooth LE devices. The chart stops for about a second for each recording.">Identify</button>
   <button id="reset">Reset max hold</button>
   <label>2.4 GHz gain <input type="range" min="0" max="62" id="g2g"><output></output></label>
   <label>5 GHz gain <input type="range" min="0" max="62" id="g5g"><output></output></label>
@@ -247,22 +248,26 @@ function status(m){
     $('#ident').hidden=m.focus==='5g';
     $('#cards').classList.toggle('one',m.focus!=='both');status.focus=m.focus}
   $('#pause').setAttribute('aria-pressed',!!m.paused); $('#pause').textContent=m.paused?'Resume':'Pause'; status.paused=m.paused;
+  if('identify' in m){status.identify=m.identify;const n=$('#naming');n.setAttribute('aria-pressed',m.identify);n.disabled=m.focus==='5g';ident()}
   if(m.gains)for(const k in m.gains){const i=$('#g'+k);if(i!==document.activeElement){i.value=m.gains[k]}i.nextElementSibling.textContent=i.value+' dB'}
 }
 let seen=null;
 function ident(){
+  const off=status.identify===false;
+  if(off&&!seen)$('#wn').textContent=$('#bn').textContent='Identify is off';
   if(!seen)return; const now=Date.now()/1000, ago=t=>{const s=Math.max(0,now-t);return s<60?Math.round(s)+' s':Math.round(s/60)+' min'};
   const fill=(id,list,cols,num,stale)=>$(id).replaceChildren(...list.map(d=>{const tr=document.createElement('tr');if(now-d.last>stale)tr.className='old';
     cols(d).forEach((v,i)=>{const td=document.createElement('td');td.textContent=v;if(num.includes(i))td.className='n';if(!i)td.title=v;tr.append(td)});return tr}));
-  fill('#wt',seen.wifi,d=>[d.ssid||'Hidden network',d.channel,d.level.toFixed(0),d.security,d.gen,d.bssid,ago(d.last)],[1,2,6],120);
-  fill('#bt',seen.ble,d=>[d.name||[d.maker,...d.services].filter(Boolean).join(', ')||'Unnamed',d.level.toFixed(0),d.addr,d.kind,ago(d.last)],[1,4],60);
-  $('#wn').textContent=seen.wifi.length?seen.wifi.length+' found'+(seen.rounds<1?', still searching':''):'Listening for beacons';
-  $('#bn').textContent=seen.ble.length?seen.ble.length+' in the last 5 minutes':'Listening for adverts';
+  fill('#wt',seen.wifi,d=>[d.ssid||'Hidden network',d.channel,d.level.toFixed(0),d.security,d.gen,d.bssid,ago(d.last)],[1,2,6],300);
+  fill('#bt',seen.ble,d=>[d.name||[d.maker,...d.services].filter(Boolean).join(', ')||'Unnamed',d.level.toFixed(0),d.addr,d.kind,ago(d.last)],[1,4],120);
+  $('#wn').textContent=seen.wifi.length?seen.wifi.length+' found'+(off?', Identify is off':seen.rounds<1?', still searching':''):off?'Identify is off':'Listening for beacons';
+  $('#bn').textContent=seen.ble.length?seen.ble.length+(off?' found, Identify is off':' in the last 5 minutes'):off?'Identify is off':'Listening for adverts';
 }
 setInterval(ident,1000);
 const send=o=>ws?.readyState===1&&ws.send(JSON.stringify(o));
 $('#focus').onclick=e=>e.target.dataset.v&&send({focus:e.target.dataset.v});
 $('#pause').onclick=()=>send({paused:!status.paused});
+$('#naming').onclick=()=>send({identify:!status.identify});
 $('#reset').onclick=()=>Object.values(bands).forEach(b=>{b.hold.fill(null);draw(b)});
 for(const k of ['2g','5g']){const i=$('#g'+k);i.oninput=()=>i.nextElementSibling.textContent=i.value+' dB';i.onchange=()=>send({band:k,gain:+i.value})}
 function connect(){

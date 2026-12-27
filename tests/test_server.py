@@ -4,6 +4,7 @@
 # SPDX-License-Identifier: MIT
 import asyncio
 import json
+from types import SimpleNamespace
 
 import numpy as np
 import pytest
@@ -17,6 +18,7 @@ import synth
 @pytest.fixture(autouse=True)
 def fresh_bands(monkeypatch):
     monkeypatch.setattr(server, "IDENT_EVERY", 0)
+    monkeypatch.setattr(server, "IDENT_SLOW", 0)
     for b in server.BANDS.values():
         b.reset()
     server.BANDS["2g"].gain, server.BANDS["5g"].gain = 55, 60
@@ -107,6 +109,33 @@ def test_gain_focus_and_pause():
         await ws.send_json(dict(paused=False, focus="both"))
         await until(ws, lambda m: m["type"] == "sweep" and m["band"] == "2g")
     run(radio, body)
+
+
+def test_identification_slows_down_after_the_first_round_and_can_be_switched_off(monkeypatch):
+    now, taken = [1000.0], []
+    monkeypatch.setattr(server, "IDENT_EVERY", 1.5)
+    monkeypatch.setattr(server, "IDENT_SLOW", 10.0)
+    monkeypatch.setattr(server, "time", SimpleNamespace(time=lambda: now[0]))
+    s = server.Scanner(lambda m: None, None)
+    s.pool = SimpleNamespace(submit=lambda *a: None)
+    fake = SimpleNamespace(record=lambda *a: taken.append(now[0]))
+
+    def pass_time(secs):
+        taken.clear()
+        for _ in range(int(secs * 10)):
+            now[0] += 0.1
+            s.identify(fake)
+        return len(taken)
+
+    n = len(server.IDENT_PLAN)
+    assert pass_time(1.6 * n + 1) == n                # one quick round
+    assert 9 <= pass_time(100) <= 10                  # then about one every 10 s
+    s.command(dict(identify=False))
+    assert s.status["identify"] is False and pass_time(60) == 0
+    s.command(dict(identify="yes"))                   # not a yes or no: ignored
+    assert s.status["identify"] is False
+    s.command(dict(identify=True))
+    assert s.status["identify"] is True and pass_time(1.6 * n + 1) == n
 
 
 def test_radio_without_5_ghz_stays_on_2_4():
