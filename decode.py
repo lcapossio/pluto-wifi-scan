@@ -122,6 +122,20 @@ def mac(b):
     return ":".join(f"{v:02x}" for v in b)
 
 
+def rsn_security(v):
+    """Name the security in an RSN element, or say "Protected" when it is incomplete or uses something else."""
+    n = v[6] | v[7] << 8 if len(v) >= 8 else 0
+    j = 8 + 4 * n
+    k = v[j] | v[j + 1] << 8 if n and len(v) >= j + 2 else 0
+    if not k or len(v) < j + 2 + 4 * k:
+        return "Protected"
+    suites = [v[j + 2 + 4 * q:j + 6 + 4 * q] for q in range(k)]
+    akm = {s[3] for s in suites if s[:3] == b"\x00\x0f\xac"}       # other makers number theirs differently
+    sae, psk = akm & {8, 9, 24, 25}, akm & {2, 4, 6, 19, 20}
+    return ("WPA2/WPA3" if sae and psk else "WPA3" if sae else "WPA2" if psk
+            else "Enterprise" if akm & {1, 3, 5, 11, 12, 13, 22, 23} else "Enhanced Open" if 18 in akm else "Protected")
+
+
 def parse_beacon(m):
     """Beacon or probe response -> what the access point says about itself, else None."""
     if len(m) < 36 or m[0] not in (0x80, 0x50):
@@ -131,27 +145,21 @@ def parse_beacon(m):
     while i + 2 <= len(m) and i + 2 + m[i + 1] <= len(m):
         t, v = m[i], m[i + 2:i + 2 + m[i + 1]]
         i += 2 + len(v)
-        if t == 0:
+        if t == 0 and len(v) <= 32:
             r["ssid"] = v.decode("utf-8", "replace") if any(v) else ""
-        elif t == 3 and v:
+        elif t == 3 and len(v) == 1 and 1 <= v[0] <= 14:
             r["channel"] = v[0]
-        elif t == 48 and len(v) >= 8:
-            n = v[6] | v[7] << 8
-            j = 8 + 4 * n
-            k = v[j] | v[j + 1] << 8 if len(v) >= j + 2 else 0
-            akm = {v[j + 5 + 4 * q] for q in range(k) if j + 5 + 4 * q < len(v)}
-            sae, psk, ent, owe = akm & {8, 9, 24, 25}, akm & {2, 4, 6}, akm & {1, 3, 5, 11, 12, 13}, akm & {18}
-            r["security"] = ("WPA2/WPA3" if sae and psk else "WPA3" if sae else "WPA2" if psk
-                             else "Enterprise" if ent else "Enhanced Open" if owe else "RSN")
+        elif t == 48:
+            r["security"] = rsn_security(v)
         elif t == 221 and v[:4] == b"\x00\x50\xf2\x01" and r["security"] in ("WEP", "Open"):
             r["security"] = "WPA"
-        elif t == 45 and r["gen"] == "802.11b/g":
+        elif t == 45 and len(v) >= 26 and r["gen"] == "802.11b/g":
             r["gen"] = "Wi-Fi 4"
-        elif t == 61 and len(v) >= 2:
+        elif t == 61 and len(v) >= 22 and 1 <= v[0] <= 14:
             r["channel"] = r["channel"] or v[0]
-        elif t == 255 and v and v[0] == 35 and r["gen"] != "Wi-Fi 7":
+        elif t == 255 and len(v) >= 22 and v[0] == 35 and r["gen"] != "Wi-Fi 7":
             r["gen"] = "Wi-Fi 6"
-        elif t == 255 and v and v[0] == 108:
+        elif t == 255 and len(v) >= 13 and v[0] == 108:
             r["gen"] = "Wi-Fi 7"
     return r
 
@@ -228,20 +236,28 @@ SERVICE = {0xFD6F: "Exposure notification", 0xFEAA: "Eddystone beacon", 0xFE2C: 
            0x180A: "Device information", 0xFFF6: "Matter"}
 
 
+def addr_kind(a, random):
+    if not random:
+        return "public"
+    return {3: "random static", 1: "random, resolvable", 0: "random, non-resolvable"}.get(a[0] >> 6, "random")
+
+
+def addr_id(a, random):
+    """A public and a random address with the same digits are two different devices."""
+    return ("random " if random else "public ") + mac(a)
+
+
 def parse_adv(r):
-    """Advertising PDU -> address, name and maker hints, else None."""
-    if r["type"] in ("SCAN_REQ", "CONNECT_IND", "ADV_DIRECT_IND") or len(r["pdu"]) < 6:
-        return None
+    """Advertising PDU -> address, name and maker hints, else None. `addr` is empty if none was sent."""
+    p = r["pdu"]
     if r["type"] == "ADV_EXT_IND":                    # only a pointer; the details follow on a data channel
-        d = dict(addr="not sent", kind="extended advert", name="", maker="Extended advertiser", services=[])
-        if r["pdu"][0] & 0x3F >= 7 and r["pdu"][1] & 1 and len(r["pdu"]) >= 8:
-            d["addr"] = mac(r["pdu"][2:8][::-1])
-        return d
-    a = r["pdu"][5::-1] if len(r["pdu"]) == 6 else r["pdu"][:6][::-1]
-    kind = {3: "random static", 1: "random, rotating", 0: "random, rotating"}.get(a[0] >> 6, "random")
-    if not r["random"]:
-        kind = "public"
-    d = dict(addr=mac(a), kind=kind, name="", maker="", services=[])
+        a = p[2:8][::-1] if len(p) >= 8 and p[0] & 0x3F >= 7 and p[1] & 1 else b""
+        return dict(id=addr_id(a, r["random"]), addr=mac(a), kind=addr_kind(a, r["random"]) if a else "", name="",
+                    maker="Extended advertiser", services=[])
+    if r["type"] not in ("ADV_IND", "ADV_NONCONN_IND", "ADV_SCAN_IND", "SCAN_RSP") or len(p) < 6:
+        return None                                   # the other types carry no name, or are not known here
+    a = p[:6][::-1]
+    d = dict(id=addr_id(a, r["random"]), addr=mac(a), kind=addr_kind(a, r["random"]), name="", maker="", services=[])
     v, i = r["pdu"][6:], 0
     while i + 1 < len(v) and v[i] and i + 1 + v[i] <= len(v):
         t, w = v[i + 1], v[i + 2:i + 1 + v[i]]

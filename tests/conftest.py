@@ -14,6 +14,11 @@ def pytest_addoption(parser):
     parser.addoption("--hardware", action="store_true", help="also run the tests that need a connected PlutoSDR")
 
 
+def pytest_configure(config):
+    if not config.getoption("--hardware"):
+        sys.modules["iio"] = None                     # importing it now fails, so no test can reach a real radio by mistake
+
+
 def pytest_collection_modifyitems(config, items):
     if not config.getoption("--hardware"):
         for i in items:

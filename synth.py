@@ -142,5 +142,11 @@ class DemoRadio:
                 x[a:a + len(s)] += amp * g * s * np.exp(2j * np.pi * 15e3 / fs * np.arange(len(s)))
         return self._pack(x)
 
+    def check(self):
+        pass
+
+    def release(self):
+        pass
+
     def close(self):
         pass

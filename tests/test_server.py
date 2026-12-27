@@ -4,6 +4,7 @@
 # SPDX-License-Identifier: MIT
 import asyncio
 import json
+import time
 from types import SimpleNamespace
 
 import numpy as np
@@ -19,6 +20,7 @@ import synth
 def fresh_bands(monkeypatch):
     monkeypatch.setattr(server, "IDENT_EVERY", 0)
     monkeypatch.setattr(server, "IDENT_SLOW", 0)
+    monkeypatch.setattr(server, "RETRY", 0.1)
     for b in server.BANDS.values():
         b.reset()
     server.BANDS["2g"].gain, server.BANDS["5g"].gain = 55, 60
@@ -75,6 +77,72 @@ def test_steady_carrier_does_not_count_as_airtime():
         for s, lo in enumerate(band.centers):
             band.ingest(s, *server.spectra(r.samples(lo, 50, 1)))
     assert max(c["busy"] for c in band.channels) < 2
+
+
+@pytest.mark.parametrize("key", ["2g", "5g"])
+def test_every_slice_uses_consecutive_bins(key):
+    band = server.BANDS[key]
+    for s in range(len(band.centers)):
+        assert set(np.diff(band.bin[band.step == s])) == {1}
+
+
+@pytest.mark.parametrize("duty", [0.3, 0.8, 0.95])
+def test_airtime_is_right_from_the_start(duty):
+    band, rng = server.BANDS["2g"], np.random.default_rng(1)
+    for _ in range(40):
+        frames = rng.gamma(4, 0.25, (320, server.NFFT)) * 1e-6
+        frames[rng.random(320) < duty] *= 1000
+        band.ingest(0, frames, 100)
+    assert band.channels[0]["busy"] == pytest.approx(100 * duty, abs=4)
+
+
+@pytest.mark.parametrize("empty", [1, server.KEEP])   # buffers of zeros among the five
+def test_missing_samples_leave_no_trace(empty):
+    band, r = server.BANDS["2g"], synth.DemoRadio(seed=1, pace=0)
+    good = r.samples(2422, 55, server.KEEP)
+    band.ingest(0, *server.spectra([bytes(len(good[0]))] * empty + good[empty:]))
+    json.dumps(band.message(True), allow_nan=False)
+    for s, c in enumerate(band.centers):
+        band.ingest(s, *server.spectra(r.samples(c, 55, server.KEEP)))
+    m = band.message(True)
+    json.dumps(m, allow_nan=False)
+    assert None not in m["avg"] and all(c["level"] > -100 and c["busy"] < 100 for c in m["channels"])
+
+
+@pytest.mark.parametrize("change", [dict(paused=True), dict(focus="5g"), dict(identify=False)])
+def test_old_devices_are_dropped_even_when_nothing_is_identified(change):
+    async def body(c):
+        ws = await c.ws_connect("/ws")
+        await until(ws, lambda m: m["type"] == "ident" and m["wifi"] and m["ble"])
+        await ws.send_json(change)
+        await until(ws, lambda m: m["type"] == "status")
+        s = c.app[server.SCANNER]
+        while s.job and not s.job.done():
+            await asyncio.sleep(0.01)
+        with s.lists:
+            for d in [*s.wifi.values(), *s.le.values()]:
+                d["last"] = time.time() - 3600
+        m = await until(ws, lambda m: m["type"] == "ident" and not m["wifi"] and not m["ble"])
+        assert m["keep"] == dict(wifi=server.KEEP_WIFI, ble=server.KEEP_BLE)
+    run(radio, body)
+
+
+def test_adverts_without_an_address_are_not_one_device():
+    s = server.Scanner(lambda m: None, None)
+    x = synth.ble_packet(b"\x07\x07\x06\x18\x34\x12\x05\x10\x20", 37)
+    s.decode_job("ble", 37, synth.DemoRadio._pack(np.concatenate([np.zeros(4096), 100 * x, np.zeros(4096)])))
+    assert s.seen_msg["ble"] == [] and s.seen_msg["no_addr"]
+
+
+def test_each_run_has_its_own_session():
+    async def body(c):
+        a, b = [json.loads((await (await c.ws_connect("/ws")).receive()).data)["session"] for _ in range(2)]
+        assert a == b
+        seen.append(a)
+    seen = []
+    run(radio, body)
+    run(radio, body)
+    assert seen[0] != seen[1]
 
 
 def test_demo_stream_names_the_networks():
@@ -139,7 +207,7 @@ def test_identification_slows_down_after_the_first_round_and_can_be_switched_off
 
 
 def test_radio_without_5_ghz_stays_on_2_4():
-    class Stock(synth.DemoRadio):                     # an unmodified AD9363 Pluto stops at 3.8 GHz
+    class Stock(synth.DemoRadio):                     # a receiver that stops at 3.8 GHz
         def can_tune(self, mhz):
             return 325 <= mhz <= 3800
 
@@ -180,10 +248,17 @@ def test_scanner_recovers_after_the_radio_drops_out():
 
 def test_other_origins_and_host_names_are_refused():
     async def body(c):
-        for h in ({"Origin": "http://evil.example"}, {"Host": "evil.example", "Origin": "http://evil.example"}):
+        own = f"127.0.0.1:{c.port}"
+        for h in ({"Origin": "http://evil.example"}, {"Host": "evil.example", "Origin": "http://evil.example"},
+                  {"Origin": "null"}, {"Origin": "http://127.0.0.1:1"}, {"Origin": "http://127.0.0.1"},
+                  {"Origin": f"http://{own}.evil.example"}, {"Origin": f"http://evil.example/{own}"},
+                  {"Origin": f"http://localhost:{c.port}"}, {"Host": f"evil.example:{c.port}"},
+                  {"Host": f"127.0.0.1.evil.example:{c.port}"}):
             with pytest.raises(WSServerHandshakeError) as e:
                 await c.ws_connect("/ws", headers=h)
             assert e.value.status == 403
         assert (await c.get("/", headers={"Host": "evil.example"})).status == 403
         assert (await c.get("/server.py")).status == 404
+        for host in (own, f"localhost:{c.port}"):
+            await (await c.ws_connect("/ws", headers={"Host": host, "Origin": f"http://{host}"})).close()
     run(radio, body)

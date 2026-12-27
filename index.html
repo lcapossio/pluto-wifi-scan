@@ -2,7 +2,8 @@
 <!-- Wi-Fi spectrum scanner for PlutoSDR - dashboard
      Author: Leonardo Capossio - bard0 design - hello@bard0.com
      Copyright (c) 2026 Leonardo Capossio
-     SPDX-License-Identifier: MIT -->
+     SPDX-License-Identifier: MIT
+     Exception: the icon embedded below is the bard0 logo. It is not covered by the MIT license; all rights reserved. -->
 <html lang="en">
 <head>
 <meta charset="utf-8">
@@ -157,7 +158,7 @@ function sweep(m){
     if(b.lastRow){const p=m.t-b.lastRow;b.period=b.period?b.period*.8+p*.2:p} b.lastRow=m.t;
     const s=m.peak.filter(v=>v!=null).sort((x,y)=>x-y), fl=s[s.length*.1|0];
     b.rows.unshift({t:m.t,v:m.peak}); if(b.rows.length>ROWS)b.rows.pop();
-    if(!b.scaled||Math.abs(fl-b.floor)>3){b.floor=Math.round(fl);b.scaled=true}
+    if(s.length&&(!b.scaled||Math.abs(fl-b.floor)>3)){b.floor=Math.round(fl);b.scaled=true}
     repaint(b);
   }
   const a=m.avg.filter(v=>v!=null), h=b.hold.filter(v=>v!=null);
@@ -255,13 +256,18 @@ let seen=null;
 function ident(){
   const off=status.identify===false;
   if(off&&!seen)$('#wn').textContent=$('#bn').textContent='Identify is off';
-  if(!seen)return; const now=Date.now()/1000, ago=t=>{const s=Math.max(0,now-t);return s<60?Math.round(s)+' s':Math.round(s/60)+' min'};
+  if(!seen)return; const now=Date.now()/1000;
+  // the scanner drops old devices too, but not while it is disconnected
+  const had=seen.wifi.length+seen.ble.length, heard=(l,k)=>l.filter(d=>now-d.last<=seen.keep[k]);
+  seen.wifi=heard(seen.wifi,'wifi'); seen.ble=heard(seen.ble,'ble');
+  if(seen.wifi.length+seen.ble.length<had){tiles();if(bands['2g'])draw(bands['2g'])}
+  const ago=t=>{const s=Math.max(0,now-t);return s<60?Math.round(s)+' s':Math.round(s/60)+' min'};
   const fill=(id,list,cols,num,stale)=>$(id).replaceChildren(...list.map(d=>{const tr=document.createElement('tr');if(now-d.last>stale)tr.className='old';
     cols(d).forEach((v,i)=>{const td=document.createElement('td');td.textContent=v;if(num.includes(i))td.className='n';if(!i)td.title=v;tr.append(td)});return tr}));
   fill('#wt',seen.wifi,d=>[d.ssid||'Hidden network',d.channel,d.level.toFixed(0),d.security,d.gen,d.bssid,ago(d.last)],[1,2,6],300);
   fill('#bt',seen.ble,d=>[d.name||[d.maker,...d.services].filter(Boolean).join(', ')||'Unnamed',d.level.toFixed(0),d.addr,d.kind,ago(d.last)],[1,4],120);
   $('#wn').textContent=seen.wifi.length?seen.wifi.length+' found'+(off?', Identify is off':seen.rounds<1?', still searching':''):off?'Identify is off':'Listening for beacons';
-  $('#bn').textContent=seen.ble.length?seen.ble.length+(off?' found, Identify is off':' in the last 5 minutes'):off?'Identify is off':'Listening for adverts';
+  $('#bn').textContent=(seen.ble.length?seen.ble.length+(off?' found, Identify is off':' in the last 5 minutes'):off?'Identify is off':'Listening for adverts')+(seen.no_addr&&now-seen.no_addr<=seen.keep.ble?', plus adverts without an address':'');
 }
 setInterval(ident,1000);
 const send=o=>ws?.readyState===1&&ws.send(JSON.stringify(o));
@@ -270,10 +276,12 @@ $('#pause').onclick=()=>send({paused:!status.paused});
 $('#naming').onclick=()=>send({identify:!status.identify});
 $('#reset').onclick=()=>Object.values(bands).forEach(b=>{b.hold.fill(null);draw(b)});
 for(const k of ['2g','5g']){const i=$('#g'+k);i.oninput=()=>i.nextElementSibling.textContent=i.value+' dB';i.onchange=()=>send({band:k,gain:+i.value})}
+let session;
 function connect(){
   ws=new WebSocket(`ws://${location.host}/ws`);
   ws.onmessage=e=>{const m=JSON.parse(e.data);
-    if(m.type==='meta')m.bands.forEach(b=>bands[b.key]||addBand(b)); else if(m.type==='status')status(m); else if(m.type==='ident'){seen=m;ident();tiles()} else sweep(m)};
+    if(m.type==='meta'){if(session&&session!==m.session){location.reload();return}  // another run, perhaps a demo: start clean
+      session=m.session;m.bands.forEach(b=>bands[b.key]||addBand(b))} else if(m.type==='status')status(m); else if(m.type==='ident'){seen=m;ident();tiles()} else sweep(m)};
   ws.onclose=()=>{$('#state').className='sub error';$('#state').textContent='Scanner stopped. Reconnecting.';setTimeout(connect,1500)};
 }
 connect();
