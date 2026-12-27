@@ -111,8 +111,11 @@ firmware v0.39) on USB 2.0:
 - 6 GHz Wi-Fi (6E and 7) is above the radio's range.
 - A Pluto with the AD9363 tuning range (325-3800 MHz) has 2.4 GHz only; the 5 GHz controls are then disabled.
   That case is tested with a simulated radio, not on hardware.
-- Known issue: the radio dropped off USB three times in a 16-hour run and once in a later 5-hour run. The scanner
+- Known issue: the radio dropped off USB three times in a 16-hour run and twice in later runs. The scanner
   reconnected by itself within seconds each time. The cause is not known yet.
+- Known issue: once, the radio chip stopped answering while the board itself stayed connected, and the dashboard
+  kept showing an error. Restarting the scanner does not clear this; unplug the radio and plug it back in. The
+  cause is not known yet.
 - Tested on hardware only with the radio and system listed under Performance.
 
 ## Privacy
@@ -127,4 +130,4 @@ Leonardo Capossio - [bard0 design](https://www.bard0.com) - hello@bard0.com
 
 ## License
 
-MIT, see [LICENSE](LICENSE).
+MIT, see [LICENSE](LICENSE). The license covers the code, not the bard0 name and logo, which remain reserved.
